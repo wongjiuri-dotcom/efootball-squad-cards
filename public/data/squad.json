@@ -33,6 +33,14 @@
     "RCF": "p10-li",
     "LDM": "p11-zhao-bt"
   },
+  "defaultRoles": {
+    "captain": "p03-wangdao",
+    "shortFreeKick": "p02-dashi",
+    "longFreeKick": "p02-dashi",
+    "leftCorner": "p02-dashi",
+    "rightCorner": "p04-chenxueshen",
+    "penalty": "p09-haoge"
+  },
   "players": [
     {
       "id": "p01-nesta",

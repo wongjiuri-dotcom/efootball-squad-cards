@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
-import { FormationId, LineupMap, PitchSlotId, Player, SquadData, TeamMeta } from '../types';
+import { FormationId, InMatchRoles, LineupMap, PitchSlotId, Player, RoleKey, SquadData, TeamMeta } from '../types';
 import { getFormationById, mapPlayersToFormation } from '../utils/formations';
+import { computeRecommendedRoles, getRoleLabel, reconcileRolesWithLineup } from '../utils/roles';
 
 const STORAGE_KEY = 'efootball_hs_squad_v1';
 
 interface StoredOverrides {
   team?: TeamMeta;
   lineup?: LineupMap;
+  roles?: InMatchRoles;
   players?: Player[];
   boostActive?: boolean;
 }
@@ -19,6 +21,7 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
     formation: '4-2-2-2',
   });
   const [lineup, setLineup] = useState<LineupMap | null>(null);
+  const [roles, setRoles] = useState<InMatchRoles | null>(null);
   const [players, setPlayers] = useState<Player[]>([]);
   const [boostActive, setBoostActive] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
@@ -65,18 +68,25 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
         const allSlotsValid = resolvedFormation.slots.every(
           (slot) => Boolean(candidateLineup[slot.id] && validIds.has(candidateLineup[slot.id]))
         );
+        let resolvedLineup: LineupMap;
         if (allSlotsValid) {
           const safeLineup: LineupMap = {};
           resolvedFormation.slots.forEach((slot) => {
             safeLineup[slot.id] = candidateLineup[slot.id];
           });
-          setLineup(safeLineup);
+          resolvedLineup = safeLineup;
         } else {
           const preferred = new Set(Object.values(candidateLineup).filter((id) => validIds.has(id)));
-          setLineup(mapPlayersToFormation(resolvedFormation.id, resolvedPlayers, preferred));
+          resolvedLineup = mapPlayersToFormation(resolvedFormation.id, resolvedPlayers, preferred);
         }
+        setLineup(resolvedLineup);
+        setRoles(
+          reconcileRolesWithLineup(overrides?.roles ?? data.defaultRoles, resolvedLineup, resolvedPlayers)
+        );
         setBoostActive(overrides?.boostActive ?? false);
-        setHasLocalEdits(Boolean(overrides && (overrides.team || overrides.players || overrides.lineup)));
+        setHasLocalEdits(
+          Boolean(overrides && (overrides.team || overrides.players || overrides.lineup || overrides.roles))
+        );
         setLoading(false);
       })
       .catch((err) => {
@@ -114,6 +124,14 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
       const nextLineup: LineupMap = { ...lineup };
       const playerMap = new Map(players.map((p) => [p.id, p]));
 
+      const applyLineupChange = (next: LineupMap, toastMsg: string, tone: 'info' | 'success' | 'warn') => {
+        const nextRoles = reconcileRolesWithLineup(roles, next, players);
+        setLineup(next);
+        setRoles(nextRoles);
+        persist({ lineup: next, roles: nextRoles });
+        onToast?.(toastMsg, tone);
+      };
+
       // Case 1: incoming player is already on the pitch in another slot -> swap positions
       const existingSlotEntry = (Object.entries(lineup) as [PitchSlotId, string][]).find(
         ([slot, pid]) => slot !== targetSlot && pid === incomingPlayerId
@@ -122,9 +140,7 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
         const [otherSlot] = existingSlotEntry;
         nextLineup[otherSlot] = currentInTargetId;
         nextLineup[targetSlot] = incomingPlayerId;
-        setLineup(nextLineup);
-        persist({ lineup: nextLineup });
-        onToast?.(`已互换位置：${incoming.name} 移至 ${targetSlot}`, 'success');
+        applyLineupChange(nextLineup, `已互换位置：${incoming.name} 移至 ${targetSlot}`, 'success');
         return;
       }
 
@@ -138,12 +154,10 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
       if (dupSlotEntry) {
         const [dupSlot, dupPid] = dupSlotEntry;
         const dupPlayer = playerMap.get(dupPid);
-        // Replace target with incoming; put displaced target player into dupSlot to keep 11 unique people
         nextLineup[targetSlot] = incomingPlayerId;
         nextLineup[dupSlot] = currentInTargetId;
-        setLineup(nextLineup);
-        persist({ lineup: nextLineup });
-        onToast?.(
+        applyLineupChange(
+          nextLineup,
           `同人双版本保护：已自动将 ${dupPlayer?.name}${dupPlayer?.edition ? `（${dupPlayer.edition}）` : ''} 替下场，${incoming.name}${incoming.edition ? `（${incoming.edition}）` : ''} 上阵 ${targetSlot}`,
           'warn'
         );
@@ -152,15 +166,14 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
 
       // Case 3: normal bench -> pitch swap
       nextLineup[targetSlot] = incomingPlayerId;
-      setLineup(nextLineup);
-      persist({ lineup: nextLineup });
       const displaced = playerMap.get(currentInTargetId);
-      onToast?.(
+      applyLineupChange(
+        nextLineup,
         `换人成功：${incoming.name} 换下 ${displaced?.name ?? '原首发'}（${targetSlot}）`,
         'success'
       );
     },
-    [lineup, players, persist, onToast]
+    [lineup, roles, players, persist, onToast]
   );
 
   const updatePlayer = useCallback(
@@ -221,31 +234,59 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
       const formationDef = getFormationById(nextFormationId);
       const currentStarterIds = new Set(Object.values(lineup));
       const remapped = mapPlayersToFormation(formationDef.id, players, currentStarterIds);
+      const nextRoles = reconcileRolesWithLineup(roles, remapped, players);
       const nextTeam: TeamMeta = { ...team, formation: formationDef.id };
       setTeam(nextTeam);
       setLineup(remapped);
-      persist({ team: nextTeam, lineup: remapped });
+      setRoles(nextRoles);
+      persist({ team: nextTeam, lineup: remapped, roles: nextRoles });
       onToast?.(`已切换至 ${formationDef.name}，已按位置自动排布当前首发`, 'success');
     },
-    [lineup, players, team, persist, onToast]
+    [lineup, roles, players, team, persist, onToast]
   );
 
   const autoPickLineup = useCallback(() => {
     const formationDef = getFormationById(team.formation);
     const optimal = mapPlayersToFormation(formationDef.id, players);
+    const nextRoles = reconcileRolesWithLineup(roles, optimal, players);
     setLineup(optimal);
-    persist({ lineup: optimal });
+    setRoles(nextRoles);
+    persist({ lineup: optimal, roles: nextRoles });
     onToast?.(`已按当前阵型（${formationDef.shortName}）智能优选首发 11 人`, 'success');
-  }, [team.formation, players, persist, onToast]);
+  }, [team.formation, players, roles, persist, onToast]);
+
+  const updateRole = useCallback(
+    (roleKey: RoleKey, playerId: string) => {
+      if (!lineup) return;
+      const base = roles ?? computeRecommendedRoles(lineup, players);
+      const nextRoles: InMatchRoles = { ...base, [roleKey]: playerId };
+      setRoles(nextRoles);
+      persist({ roles: nextRoles });
+      const target = players.find((p) => p.id === playerId);
+      onToast?.(`已将 ${target?.name ?? '球员'} 设为${getRoleLabel(roleKey)}`, 'success');
+    },
+    [lineup, roles, players, persist, onToast]
+  );
+
+  const autoAssignRoles = useCallback(() => {
+    if (!lineup) return;
+    const recommended = computeRecommendedRoles(lineup, players);
+    setRoles(recommended);
+    persist({ roles: recommended });
+    onToast?.('已根据当前首发能力自动推荐队长与定位球手', 'success');
+  }, [lineup, players, persist, onToast]);
 
   const resetLineup = useCallback(() => {
     if (!officialData) return;
     const nextTeam: TeamMeta = { ...team, formation: officialData.team.formation };
+    const nextLineup = { ...officialData.defaultLineup };
+    const nextRoles = reconcileRolesWithLineup(officialData.defaultRoles, nextLineup, players);
     setTeam(nextTeam);
-    setLineup({ ...officialData.defaultLineup });
-    persist({ team: nextTeam, lineup: { ...officialData.defaultLineup } });
-    onToast?.(`已恢复默认 ${officialData.team.formation} 首发阵型`, 'info');
-  }, [officialData, team, persist, onToast]);
+    setLineup(nextLineup);
+    setRoles(nextRoles);
+    persist({ team: nextTeam, lineup: nextLineup, roles: nextRoles });
+    onToast?.(`已恢复默认 ${officialData.team.formation} 首发阵型与职责`, 'info');
+  }, [officialData, team, players, persist, onToast]);
 
   const resetToOfficial = useCallback(() => {
     if (!officialData) return;
@@ -253,6 +294,7 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
     setTeam(officialData.team);
     setPlayers(officialData.players);
     setLineup(officialData.defaultLineup);
+    setRoles(reconcileRolesWithLineup(officialData.defaultRoles, officialData.defaultLineup, officialData.players));
     setBoostActive(false);
     setHasLocalEdits(false);
     onToast?.('已还原为官方原始数据', 'success');
@@ -265,6 +307,7 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
       team,
       manager: officialData.manager,
       defaultLineup: lineup,
+      defaultRoles: roles ?? computeRecommendedRoles(lineup, players),
       players,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -275,7 +318,7 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
     a.click();
     URL.revokeObjectURL(url);
     onToast?.('已导出 squad.json，替换 public/data/squad.json 即可全站更新', 'success');
-  }, [officialData, lineup, team, players, onToast]);
+  }, [officialData, lineup, roles, team, players, onToast]);
 
   const importSquadJson = useCallback(
     (file: File) => {
@@ -289,10 +332,13 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
           setTeam(parsed.team ?? team);
           setPlayers(parsed.players);
           setLineup(parsed.defaultLineup);
+          const nextRoles = reconcileRolesWithLineup(parsed.defaultRoles, parsed.defaultLineup, parsed.players);
+          setRoles(nextRoles);
           persist({
             team: parsed.team ?? team,
             players: parsed.players,
             lineup: parsed.defaultLineup,
+            roles: nextRoles,
           });
           onToast?.(`导入成功：共载入 ${parsed.players.length} 名球员`, 'success');
         } catch (e) {
@@ -310,6 +356,7 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
     team,
     manager: officialData?.manager ?? null,
     lineup,
+    roles,
     players,
     boostActive,
     hasLocalEdits,
@@ -317,6 +364,8 @@ export function useSquadStore(onToast?: (msg: string, tone?: 'info' | 'success' 
     assignPlayerToSlot,
     changeFormation,
     autoPickLineup,
+    updateRole,
+    autoAssignRoles,
     updatePlayer,
     addPlayer,
     deletePlayer,

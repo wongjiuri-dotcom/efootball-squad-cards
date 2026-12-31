@@ -108,6 +108,7 @@ export default function App() {
             team={store.team}
             manager={store.manager}
             lineup={store.lineup}
+            roles={store.roles}
             players={store.players}
             boostActive={store.boostActive}
             onToggleBoost={() => store.toggleBoost()}
@@ -116,6 +117,8 @@ export default function App() {
             onSwapSlot={store.assignPlayerToSlot}
             onChangeFormation={store.changeFormation}
             onAutoPick={store.autoPickLineup}
+            onUpdateRole={store.updateRole}
+            onAutoAssignRoles={store.autoAssignRoles}
             onResetLineup={store.resetLineup}
           />
         )}

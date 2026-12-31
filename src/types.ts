@@ -110,11 +110,22 @@ export interface Manager {
 
 export type LineupMap = Record<string, string>;
 
+export type RoleKey =
+  | 'captain'
+  | 'shortFreeKick'
+  | 'longFreeKick'
+  | 'leftCorner'
+  | 'rightCorner'
+  | 'penalty';
+
+export type InMatchRoles = Record<RoleKey, string>;
+
 export interface SquadData {
   version: number;
   team: TeamMeta;
   manager: Manager;
   defaultLineup: LineupMap;
+  defaultRoles?: InMatchRoles;
   players: Player[];
 }
 

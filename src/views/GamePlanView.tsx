@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeftRight, Eye, RotateCcw, Users, Wand2 } from 'lucide-react';
-import { FormationId, LineupMap, Manager, PitchSlotId, Player, TeamMeta } from '../types';
+import { ArrowLeftRight, Eye, Flag, RotateCcw, Users, Wand2 } from 'lucide-react';
+import { FormationId, InMatchRoles, LineupMap, Manager, PitchSlotId, Player, RoleKey, TeamMeta } from '../types';
 import { FORMATIONS, getFormationById } from '../utils/formations';
+import { ROLE_DEFS, formatRoleStatHint, getActiveStarters } from '../utils/roles';
 import {
   computeTeamSummary,
   getEffectivePlayer,
@@ -11,6 +12,7 @@ interface GamePlanViewProps {
   team: TeamMeta;
   manager: Manager | null;
   lineup: LineupMap;
+  roles: InMatchRoles | null;
   players: Player[];
   boostActive: boolean;
   onToggleBoost: () => void;
@@ -19,6 +21,8 @@ interface GamePlanViewProps {
   onSwapSlot: (slot: PitchSlotId, incomingPlayerId: string) => void;
   onChangeFormation: (formation: FormationId) => void;
   onAutoPick: () => void;
+  onUpdateRole: (roleKey: RoleKey, playerId: string) => void;
+  onAutoAssignRoles: () => void;
   onResetLineup: () => void;
 }
 
@@ -26,6 +30,7 @@ export function GamePlanView({
   team,
   manager,
   lineup,
+  roles,
   players,
   boostActive,
   onToggleBoost,
@@ -34,6 +39,8 @@ export function GamePlanView({
   onSwapSlot,
   onChangeFormation,
   onAutoPick,
+  onUpdateRole,
+  onAutoAssignRoles,
   onResetLineup,
 }: GamePlanViewProps) {
   const [selectedSlot, setSelectedSlot] = useState<PitchSlotId | null>(null);
@@ -49,6 +56,13 @@ export function GamePlanView({
   );
 
   const starterIds = useMemo(() => new Set(Object.values(lineup)), [lineup]);
+  const starterPlayers = useMemo(
+    () =>
+      getActiveStarters(lineup, players).map((p) =>
+        getEffectivePlayer(p, boostActive, boostAmount)
+      ),
+    [lineup, players, boostActive, boostAmount]
+  );
   const benchPlayers = useMemo(
     () => players.filter((p) => !starterIds.has(p.id)).sort((a, b) => b.ovr - a.ovr),
     [players, starterIds]
@@ -250,6 +264,11 @@ export function GamePlanView({
                     )}
                   </div>
                   <span className="pitch-slot-label">
+                    {roles?.captain === raw.id && (
+                      <span className="captain-badge" title="队长">
+                        C
+                      </span>
+                    )}
                     <span className={`pitch-slot-ovr ${boostActive ? 'boosted' : ''}`}>{p.ovr}</span>
                     <span>{raw.name.includes('.') ? raw.name.split('.').pop() : raw.name}</span>
                   </span>
@@ -263,110 +282,174 @@ export function GamePlanView({
           </p>
         </div>
 
-        {/* Bench & Multi-Edition Tray */}
-        <aside className="panel-card bench-panel">
-          <div className="bench-header">
-            <h3 className="bench-title">
-              <Users size={16} color="var(--accent-cyan)" />
-              替补与多版本卡（{benchPlayers.length}）
-            </h3>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-              <button
-                className="btn-primary"
-                style={{ padding: '5px 10px', fontSize: 11 }}
-                onClick={() => {
-                  clearSelection();
-                  onAutoPick();
-                }}
-              >
-                <Wand2 size={12} /> 智能配阵
-              </button>
+        {/* Right column: Bench + In-Match Roles */}
+        <div className="gameplan-sidebar">
+          <aside className="panel-card bench-panel">
+            <div className="bench-header">
+              <h3 className="bench-title">
+                <Users size={16} color="var(--accent-cyan)" />
+                替补与多版本卡（{benchPlayers.length}）
+              </h3>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <button
+                  className="btn-primary"
+                  style={{ padding: '5px 10px', fontSize: 11 }}
+                  onClick={() => {
+                    clearSelection();
+                    onAutoPick();
+                  }}
+                >
+                  <Wand2 size={12} /> 智能配阵
+                </button>
+                <button
+                  className="btn-secondary"
+                  style={{ padding: '5px 10px', fontSize: 11 }}
+                  onClick={() => {
+                    clearSelection();
+                    onResetLineup();
+                  }}
+                >
+                  <RotateCcw size={12} /> 恢复默认
+                </button>
+              </div>
+            </div>
+
+            {benchPlayers.length === 0 ? (
+              <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+                暂无替补球员，去「制卡与编辑」添加更多老同学吧
+              </div>
+            ) : (
+              <div className="bench-grid">
+                {benchPlayers.map((raw) => {
+                  const p = getEffectivePlayer(raw, boostActive, boostAmount);
+                  const isSelected = selectedBenchId === raw.id;
+                  const isSwapReady = Boolean(selectedSlot);
+                  return (
+                    <button
+                      key={raw.id}
+                      className={`bench-item ${isSelected ? 'is-selected' : ''} ${isSwapReady ? 'is-swap-ready' : ''}`}
+                      onClick={() => handleBenchClick(raw.id)}
+                    >
+                      <div style={{ position: 'relative', borderRadius: 6, overflow: 'hidden' }}>
+                        <img
+                          src={raw.image}
+                          alt={raw.name}
+                          style={{ width: '100%', aspectRatio: '2 / 3', objectFit: 'cover', display: 'block' }}
+                          draggable={false}
+                        />
+                        {raw.needsDataFix && (
+                          <span
+                            className="warn-pill"
+                            style={{ position: 'absolute', bottom: 3, left: 3, fontSize: 8, padding: '1px 4px' }}
+                          >
+                            待补录
+                          </span>
+                        )}
+                        {raw.edition && (
+                          <span
+                            className="edition-pill"
+                            style={{ position: 'absolute', bottom: 3, right: 3, fontSize: 8 }}
+                          >
+                            {raw.edition}
+                          </span>
+                        )}
+                      </div>
+                      <div className="bench-item-name">{raw.name}</div>
+                      <div className="bench-item-meta">
+                        <span>{raw.position}</span>
+                        <strong
+                          className="num-display"
+                          style={{ fontSize: 14, color: boostActive ? 'var(--accent-pitch)' : 'var(--accent-volt)' }}
+                        >
+                          {p.ovr}
+                        </strong>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Legend of duplicate-person pairs */}
+            <div
+              style={{
+                marginTop: 14,
+                padding: 10,
+                borderRadius: 8,
+                background: 'rgba(4, 11, 26, 0.65)',
+                border: '1px solid var(--line-subtle)',
+                fontSize: 11,
+                color: 'var(--text-secondary)',
+                lineHeight: 1.6,
+              }}
+            >
+              <strong style={{ color: 'var(--accent-volt)' }}>实况同人防重规则：</strong>
+              杨（防守版 / 进攻版）与赵军师（104 大时刻 / 109 指挥官）属于同一球员的双版本卡。将其中一张换上首发时，系统会自动把同人另一张替下场。
+            </div>
+          </aside>
+
+          {/* In-Match Roles Panel */}
+          <section className="panel-card roles-panel" aria-label="场上职责设置">
+            <div className="bench-header">
+              <h3 className="bench-title">
+                <Flag size={16} color="var(--accent-volt)" />
+                场上职责 · 队长与定位球手
+              </h3>
               <button
                 className="btn-secondary"
                 style={{ padding: '5px 10px', fontSize: 11 }}
-                onClick={() => {
-                  clearSelection();
-                  onResetLineup();
-                }}
+                onClick={onAutoAssignRoles}
               >
-                <RotateCcw size={12} /> 恢复默认
+                <Wand2 size={12} /> 自动推荐
               </button>
             </div>
-          </div>
 
-          {benchPlayers.length === 0 ? (
-            <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-              暂无替补球员，去「制卡与编辑」添加更多老同学吧
-            </div>
-          ) : (
-            <div className="bench-grid">
-              {benchPlayers.map((raw) => {
-                const p = getEffectivePlayer(raw, boostActive, boostAmount);
-                const isSelected = selectedBenchId === raw.id;
-                const isSwapReady = Boolean(selectedSlot);
+            <div className="roles-grid">
+              {ROLE_DEFS.map((def) => {
+                const assignedId = roles?.[def.key] ?? starterPlayers[0]?.id ?? '';
+                const assigned = starterPlayers.find((p) => p.id === assignedId);
                 return (
-                  <button
-                    key={raw.id}
-                    className={`bench-item ${isSelected ? 'is-selected' : ''} ${isSwapReady ? 'is-swap-ready' : ''}`}
-                    onClick={() => handleBenchClick(raw.id)}
-                  >
-                    <div style={{ position: 'relative', borderRadius: 6, overflow: 'hidden' }}>
-                      <img
-                        src={raw.image}
-                        alt={raw.name}
-                        style={{ width: '100%', aspectRatio: '2 / 3', objectFit: 'cover', display: 'block' }}
-                        draggable={false}
-                      />
-                      {raw.needsDataFix && (
-                        <span
-                          className="warn-pill"
-                          style={{ position: 'absolute', bottom: 3, left: 3, fontSize: 8, padding: '1px 4px' }}
-                        >
-                          待补录
-                        </span>
+                  <div key={def.key} className="role-item">
+                    <button
+                      type="button"
+                      className="role-thumb"
+                      onClick={() => assigned && onSelectPlayerDetail(assigned.id)}
+                      title={assigned ? `查看 ${assigned.name} 详情` : def.label}
+                    >
+                      {assigned && (
+                        <img
+                          src={assigned.image}
+                          alt={assigned.name}
+                          draggable={false}
+                        />
                       )}
-                      {raw.edition && (
-                        <span
-                          className="edition-pill"
-                          style={{ position: 'absolute', bottom: 3, right: 3, fontSize: 8 }}
-                        >
-                          {raw.edition}
+                    </button>
+                    <div className="role-body">
+                      <div className="role-label-row">
+                        <span className={`role-tag ${def.key === 'captain' ? 'is-captain' : ''}`}>
+                          {def.shortLabel}
                         </span>
-                      )}
-                    </div>
-                    <div className="bench-item-name">{raw.name}</div>
-                    <div className="bench-item-meta">
-                      <span>{raw.position}</span>
-                      <strong
-                        className="num-display"
-                        style={{ fontSize: 14, color: boostActive ? 'var(--accent-pitch)' : 'var(--accent-volt)' }}
+                        <span className="role-name">{def.label}</span>
+                      </div>
+                      <select
+                        className="role-select"
+                        aria-label={def.label}
+                        value={assignedId}
+                        onChange={(e) => onUpdateRole(def.key, e.target.value)}
                       >
-                        {p.ovr}
-                      </strong>
+                        {starterPlayers.map((sp) => (
+                          <option key={sp.id} value={sp.id}>
+                            {sp.name}（{formatRoleStatHint(def.key, sp)}）
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
-          )}
-
-          {/* Legend of duplicate-person pairs */}
-          <div
-            style={{
-              marginTop: 14,
-              padding: 10,
-              borderRadius: 8,
-              background: 'rgba(4, 11, 26, 0.65)',
-              border: '1px solid var(--line-subtle)',
-              fontSize: 11,
-              color: 'var(--text-secondary)',
-              lineHeight: 1.6,
-            }}
-          >
-            <strong style={{ color: 'var(--accent-volt)' }}>实况同人防重规则：</strong>
-            杨（防守版 / 进攻版）与赵军师（104 大时刻 / 109 指挥官）属于同一球员的双版本卡。将其中一张换上首发时，系统会自动把同人另一张替下场。
-          </div>
-        </aside>
+          </section>
+        </div>
       </div>
     </div>
   );
